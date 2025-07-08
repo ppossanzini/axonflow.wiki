@@ -1,25 +1,30 @@
-**MediatR** is a low-ambition library trying to solve a simple problem — decoupling the in-process sending of messages from handling messages. Cross-platform, supporting `netstandard2.0`.
+AxonFlow is a derivative work of MediatR (version 12.5.0). It adds support for automatic out-of-process communication to enable microservice communication without changes to your code.
+
+The goal is to avoid manual management of communication between microservices and to delegate the knowledge of where a specific message should be handled to the mediation layer.
+
+If you're accustomed to using the Mediator and CQRS patterns in your applications, AxonFlow will allow you to break down your monolithic application into microservices with very little effort.
+
 
 ## Setup
 
 Install the package via NuGet first: 
-`Install-Package MediatR`
+`Install-Package AxonFlow`
 
-MediatR directly references `Microsoft.Extensions.DependencyInjection.Abstractions` leveraging `IServiceProvider`. Typical usage is to use `IServiceCollection` directly:
+AxonFlow directly references `Microsoft.Extensions.DependencyInjection.Abstractions` leveraging `IServiceProvider`. Typical usage is to use `IServiceCollection` directly:
 
 ```csharp
-services.AddMediatR(cfg => {
+services.AddAxon(cfg => {
     cfg.RegisterServicesFromAssembly(typeof(Program).Assembly);
 });
 ```
 
-This method registers the known MediatR types:
+This method registers the known Axon types:
 
-- `IMediator` as transient
+- `IAxon` as transient
 - `ISender` as transient
 - `IPublisher` as transient
 
-For each assembly registered, the `AddMediatR` method will scan those assemblies for MediatR types (excluding behaviors):
+For each assembly registered, the `AddAxon` method will scan those assemblies for Axon types (excluding behaviors):
 
 - `IRequestHandler<,>` concrete implementations as transient
 - `IRequestHandler<>` concrete implementations as transient
@@ -32,7 +37,7 @@ Behaviors and pre/post processors must be registered explicitly through the `Add
 
 ## Basics
 
-MediatR has two kinds of messages it dispatches:
+Axon has two kinds of messages it dispatches:
 * Request/response messages, dispatched to a single handler
 * Notification messages, dispatched to multiple handlers
 
@@ -56,7 +61,7 @@ public class PingHandler : IRequestHandler<Ping, string>
 Finally, send a message through the mediator:
 
 ```csharp
-var response = await mediator.Send(new Ping());
+var response = await axon.Send(new Ping());
 Debug.WriteLine(response); // "Pong"
 ```
 In the case your message does not require a response, implement the non-generic `IRequest` interface and subsequent handler:
@@ -74,18 +79,23 @@ public class OneWayHandler : IRequestHandler<OneWay>
 
 #### Request types
 
-There are two flavors of requests in MediatR - ones that return a value, and ones that do not:
+There are four flavors of requests in Axon - ones that return a value, ones that do not, one that optionally wait for response with a response value, and one that optionally wait for response but without a response value:
 
  - `IRequest<TResponse>` - the request returns a value
  - `IRequest` - the request does not return a value
+ - `INonBlockingRequest` - the request that optionally wait for response and does not return a value
+ - `INonBlockingRequest<TResponse>` - the request that optionally wait for response and return a value
 
 Each request type has its own handler interface:
 
- - `IRequestHandler<TRequest, TResponse>` - implement this and return `Task<TResponse>`
+ - `IRequestHandler<TRequest, TResponse>` - implement this and return `Task<TResponse>` to handle requests that need to return a Value (`IRequest<TResponse>` and `INonBlockingRequest<TResponse>`)
 
 Then for requests without return values:
 
- - `IRequestHandler<TRequest>` - implement this and you will return `Task`.
+ - `IRequestHandler<TRequest>` - implement this and you will return `Task` to handle requests that does not need to return a Value (`IRequest` and `INonBlockingRequest`)
+
+
+
 
 ### Streams and AsyncEnumerables
 
@@ -130,7 +140,7 @@ Finally, send a stream message through the mediator:
 ```cs
     CancellationTokenSource cts = new();
     int count = 10;
-    await foreach (var item in mediator.CreateStream<int>(new CounterStreamRequest(), cts.Token))
+    await foreach (var item in axon.CreateStream<int>(new CounterStreamRequest(), cts.Token))
     {
         count--;
         if (count == 0)
@@ -174,12 +184,33 @@ public class Pong2 : INotificationHandler<Ping>
 Finally, publish your message via the mediator:
 
 ```csharp
-await mediator.Publish(new Ping());
+await axon.Publish(new Ping());
 ```
+
+
+### Non Blocking Requests
+
+
+Non-blocking requests are a special type of request useful when you're using Axon to implement message dispatching across microservices. They help send a message that should be handled like a request, but you don't need to wait for the remote code execution to complete.
+
+In this case you can use `axon.Send` to wait the response or `axon.Publish` to send the message but 
+
+If are implementing `INonBlockingRequest` you can use 
+```cs
+public class Ping : INonBlockingRequest<string> { }
+
+...
+
+var response = await axon.Send(new Ping()); // to wait the execution and obtain the response
+await axon.Publish(new Ping()); // to publish the message but not await for the response. 
+
+```
+
+
 
 #### Custom notification publishers
 
-MediatR (starting with version 12) supports custom publish strategies:
+Axon supports custom publish strategies:
 
 ```csharp
 public interface INotificationPublisher
@@ -189,10 +220,10 @@ public interface INotificationPublisher
 }
 ```
 
-Custom publish strategies are injected into the `Mediator` class, and are registered with `AddMediatR`:
+Custom publish strategies are injected into the `Axon` class, and are registered with `AddAxon`:
 
 ```charp
-services.AddMediatR(cfg => {
+services.AddAxon(cfg => {
     cfg.RegisterServicesFromAssemblyContaining<Program>();
     cfg.NotificationPublisher = new MyCustomPublisher(); // this will be singleton
     cfg.NotificationPublisherType = typeof(MyCustomPublisher); // this will be the ServiceLifetime
@@ -222,7 +253,7 @@ Custom notification publishers can also use the handler instance to do custom lo
  public int MaxTypesClosing { get; set; } = 100;
 
  /// <summary>
- /// Configure the Maximum Amount of Generic RequestHandler Types MediatR will try to register.  To Disable this constraint, set the value to 0.
+ /// Configure the Maximum Amount of Generic RequestHandler Types Axon will try to register.  To Disable this constraint, set the value to 0.
  /// </summary>
  public int MaxGenericTypeRegistrations { get; set; } = 125000;
 
@@ -232,7 +263,7 @@ Custom notification publishers can also use the handler instance to do custom lo
  public int RegistrationTimeout { get; set; } = 15000;
 
  /// <summary>
- /// Flag that controlls whether MediatR will attempt to register handlers that containg generic type parameters.
+ /// Flag that controlls whether Axon will attempt to register handlers that containg generic type parameters.
  /// </summary>
  public bool RegisterGenericHandlers { get; set; } = false;
 ```
@@ -242,7 +273,7 @@ Requests can be made generic such that work done to or for specific type argumen
 
 ```csharp
 //you can also configure other values shown above here as well
-builder.Services.AddMediatR(cfg => 
+builder.Services.AddAxon(cfg => 
 {
     cfg.RegisterGenericHandlers = true;
     cfg.RegisterServicesFromAssembly(typeof(GenericPing<>).Assembly);
@@ -275,7 +306,7 @@ public class GenericPingHandler<T> : IRequestHandler<GenericPing<T>, T>
 }
 
 //usage
-var pong = await _mediator.Send(new GenericPing<Pong>{ Pong = new() { Message = "Ping Pong" } });
+var pong = await axon.Send(new GenericPing<Pong>{ Pong = new() { Message = "Ping Pong" } });
 Console.WriteLine(pong.Message); //would output "Ping Pong"
 ```
 #### Notes
@@ -301,7 +332,7 @@ public interface INotificationHandler<in TNotification>
 Containers that support generic variance will dispatch accordingly. For example, you can have an `INotificationHandler<INotification>` to handle all notifications.
 
 ## Async
-Send/publish are asynchronous from the `IMediator` side, with corresponding synchronous and asynchronous-based interfaces/base classes for requests/responses/notification handlers.
+Send/publish are asynchronous from the `IAxon` side, with corresponding synchronous and asynchronous-based interfaces/base classes for requests/responses/notification handlers.
 
 Your handlers can use the async/await keywords as long as the work is awaitable:
 
@@ -321,10 +352,10 @@ You will also need to register these handlers with the IoC container of your cho
 
 ### Exception handler pipeline step
 
-Exception handler implemented by using `IPipelineBehavior` concept. It requires to add the `RequestExceptionProcessorBehavior` to the request execution Pipeline. This behavior is not registered unless `AddMediatR` finds request exception behaviors.
+Exception handler implemented by using `IPipelineBehavior` concept. It requires to add the `RequestExceptionProcessorBehavior` to the request execution Pipeline. This behavior is not registered unless `AddAxon` finds request exception behaviors.
 
 ```cs
-namespace MediatR.Pipeline;
+namespace Axon.Pipeline;
 
 /// <summary>
 /// Behavior for executing all <see cref="IRequestExceptionHandler{TRequest,TResponse,TException}"/> instances
@@ -343,7 +374,7 @@ Exception action implemented by using `IPipelineBehavior` concept. It requires t
 If place `RequestExceptionActionProcessorBehavior` before `RequestExceptionProcessorBehavior`, actions will be called only for unhandled exceptions. 
 
 ```cs
-namespace MediatR.Pipeline;
+namespace Axon.Pipeline;
 
 /// <summary>
 /// Behavior for executing all <see cref="IRequestExceptionAction{TRequest,TException}"/> instances
